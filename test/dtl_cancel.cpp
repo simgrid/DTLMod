@@ -913,13 +913,18 @@ TEST_F(DTLCancelTest, CancelStagingTransaction_MultiplePublishers_NoOrphanedActi
         engine->put(var);
         engine->end_transaction();
 
-        // The cancellation reaches the publishers on their next transaction. Which of them observes it is a race,
-        // and is not what this test is about, so just let them all leave quietly.
+        // Only T1, in flight, is canceled. The publisher waiting for its transfers in its next begin_transaction()
+        // is notified of the cancellation. Which publisher does it is a race, and is not what this test is about, so
+        // just let them all carry on with T2.
         try {
           engine->begin_transaction();
         } catch (const dtlmod::TransactionCanceledException&) {
           XBT_INFO("Publisher caught TransactionCanceledException as expected");
+          engine->begin_transaction();
         }
+        engine->put(var);
+        engine->end_transaction();
+        engine->close();
         dtlmod::DTL::disconnect();
       });
     }
@@ -942,6 +947,11 @@ TEST_F(DTLCancelTest, CancelStagingTransaction_MultiplePublishers_NoOrphanedActi
       XBT_INFO("End T1 (will block on the four receives over the slow link)");
       ASSERT_THROW(engine->end_transaction(), dtlmod::TransactionCanceledException);
       XBT_INFO("Subscriber caught TransactionCanceledException as expected");
+      XBT_INFO("Carry on with T2");
+      engine->begin_transaction();
+      engine->get(var_sub);
+      engine->end_transaction();
+      engine->close();
       dtlmod::DTL::disconnect();
     });
 

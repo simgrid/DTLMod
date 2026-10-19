@@ -256,30 +256,33 @@ jobs:
           echo "" >> valgrind-summary.txt
 
           if [ -f valgrind-output.txt ]; then
-            # Extract key metrics
-            DEFINITELY_LOST=$(grep "definitely lost:" valgrind-output.txt | tail -1 | awk '{print $4}')
-            INDIRECTLY_LOST=$(grep "indirectly lost:" valgrind-output.txt | tail -1 | awk '{print $4}')
-            POSSIBLY_LOST=$(grep "possibly lost:" valgrind-output.txt | tail -1 | awk '{print $4}')
-            STILL_REACHABLE=$(grep "still reachable:" valgrind-output.txt | tail -1 | awk '{print $4}')
-            ERROR_SUMMARY=$(grep "ERROR SUMMARY:" valgrind-output.txt | tail -1)
+            # Extract key metrics. Each test runs in a forked process that reports its own summary: add them up.
+            sum_bytes() { grep "$1" valgrind-output.txt | awk '{gsub(",", "", $4); s += $4} END {print s + 0}'; }
+            DEFINITELY_LOST=$(sum_bytes "definitely lost:")
+            INDIRECTLY_LOST=$(sum_bytes "indirectly lost:")
+            POSSIBLY_LOST=$(sum_bytes "possibly lost:")
+            STILL_REACHABLE=$(sum_bytes "still reachable:")
+            # With --verbose, each process prints its error summary twice: keep one per process (first field: ==pid==)
+            ERRORS=$(grep "ERROR SUMMARY:" valgrind-output.txt | awk '{gsub(",", "", $4); e[$1] = $4} END {for (p in e) s += e[p]; print s + 0}')
 
-            echo "### Memory Leak Summary:" >> valgrind-summary.txt
-            echo "- Definitely lost: ${DEFINITELY_LOST:-0} bytes" >> valgrind-summary.txt
-            echo "- Indirectly lost: ${INDIRECTLY_LOST:-0} bytes" >> valgrind-summary.txt
-            echo "- Possibly lost: ${POSSIBLY_LOST:-0} bytes" >> valgrind-summary.txt
-            echo "- Still reachable: ${STILL_REACHABLE:-0} bytes" >> valgrind-summary.txt
+            echo "### Memory Leak Summary (all test processes):" >> valgrind-summary.txt
+            echo "- Definitely lost: ${DEFINITELY_LOST} bytes" >> valgrind-summary.txt
+            echo "- Indirectly lost: ${INDIRECTLY_LOST} bytes" >> valgrind-summary.txt
+            echo "- Possibly lost: ${POSSIBLY_LOST} bytes" >> valgrind-summary.txt
+            echo "- Still reachable: ${STILL_REACHABLE} bytes" >> valgrind-summary.txt
             echo "" >> valgrind-summary.txt
-            echo "### ${ERROR_SUMMARY}" >> valgrind-summary.txt
+            echo "### Errors: ${ERRORS} (all test processes)" >> valgrind-summary.txt
+            grep "ERROR SUMMARY: [1-9]" valgrind-output.txt | sort -u >> valgrind-summary.txt || true
 
             cat valgrind-summary.txt
 
             # Check for critical errors
-            if grep -qP "ERROR SUMMARY: [1-9]" valgrind-output.txt; then
+            if [ "${ERRORS}" != "0" ]; then
               echo "::error::Valgrind detected memory errors!"
               exit 1
             fi
 
-            if [ "${DEFINITELY_LOST:-0}" != "0" ]; then
+            if [ "${DEFINITELY_LOST}" != "0" ]; then
               echo "::error::Valgrind detected definite memory leaks!"
               exit 1
             fi
@@ -303,7 +306,7 @@ jobs:
     if: always()
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           path: reports
 
@@ -345,7 +348,7 @@ jobs:
 
       - name: Comment on latest commit (on failure)
         if: failure() && github.event_name == 'schedule'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const fs = require('fs');
