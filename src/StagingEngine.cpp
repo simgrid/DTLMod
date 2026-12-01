@@ -231,16 +231,15 @@ void StagingEngine::pub_close()
 // Block until the first publisher opens a transaction. Called only for the very first subscribe transaction, to learn
 // how many publishers there are before creating the rendez-vous points. No subscriber counter has been touched yet,
 // so the cancel/end-of-stream exits here need no rollback.
-void StagingEngine::await_first_pub_transaction(unsigned int transaction_id)
+// Returns false if the transaction was canceled before it started. The caller then skips it, once the lock taken here
+// is released: skipping may wait for the other subscribers at the barriers of end_sub_transaction().
+bool StagingEngine::await_first_pub_transaction(unsigned int transaction_id)
 {
   std::unique_lock lock(*get_subscribers().get_mutex());
   while (!is_transaction_canceled(transaction_id) && current_pub_transaction_id_ == 0 && !pub_stream_ended())
     first_pub_transaction_started_->wait(lock);
-  // The transaction was canceled before it started: skip it, as in begin_sub_transaction()
-  if (is_transaction_canceled(transaction_id)) {
-    lock.unlock();
-    skip_canceled_sub_transaction(transaction_id);
-  }
+  if (is_transaction_canceled(transaction_id))
+    return false;
   // All publishers closed before ever completing a transaction: nothing will ever come. Checking the completed (and
   // not the current) transaction id matters, as the first publisher to close increments the current one.
   if (completed_pub_transaction_id_ == 0 && pub_stream_ended())
@@ -248,6 +247,7 @@ void StagingEngine::await_first_pub_transaction(unsigned int transaction_id)
   XBT_DEBUG("Publishers have started a transaction, create rendez-vous points");
   // We now know the number of publishers, subscriber can create mailboxes/mqs with publishers
   get_staging_transport()->create_rendez_vous_points();
+  return true;
 }
 
 // Block until the publishers have completed the transaction this subscriber is starting. On cancel or end of stream,
@@ -304,7 +304,8 @@ void StagingEngine::begin_sub_transaction()
   // This is the first transaction of this subscriber, which may not be the first transaction of the stream if another
   // subscriber started before
   if (subscribers_with_rendez_vous_points_.find(self) == subscribers_with_rendez_vous_points_.end()) {
-    await_first_pub_transaction(transaction_id);
+    if (!await_first_pub_transaction(transaction_id))
+      skip_canceled_sub_transaction(transaction_id);
     subscribers_with_rendez_vous_points_.insert(self);
   }
 

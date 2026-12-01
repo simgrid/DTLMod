@@ -54,7 +54,7 @@ class StagingEngine : public Engine {
   [[noreturn]] void skip_canceled_pub_transaction(unsigned int transaction_id);
   [[noreturn]] void skip_canceled_sub_transaction(unsigned int transaction_id);
   void begin_sub_transaction() override;
-  void await_first_pub_transaction(unsigned int transaction_id);
+  [[nodiscard]] bool await_first_pub_transaction(unsigned int transaction_id);
   void await_completed_pub_transaction();
   void end_sub_transaction() override;
   void sub_close() override;
