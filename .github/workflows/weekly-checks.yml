@@ -85,14 +85,14 @@ jobs:
         id: cache-gtest
         with:
           path: /opt/gtest
-          key: ${{ runner.os }}-gtest-v1
+          key: ${{ runner.os }}-gtest-v2
 
       - name: Install Google Test
         if: steps.cache-gtest.outputs.cache-hit != 'true'
         run: |
-          wget -q https://github.com/google/googletest/archive/refs/tags/release-1.11.0.tar.gz
-          tar xf release-1.11.0.tar.gz
-          cd googletest-release-1.11.0
+          wget -q https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz
+          tar xf v1.17.0.tar.gz
+          cd googletest-1.17.0
           cmake -B build -DCMAKE_INSTALL_PREFIX=/opt/gtest
           cmake --build build -j$(nproc)
           sudo cmake --install build
@@ -210,14 +210,14 @@ jobs:
         id: cache-gtest
         with:
           path: /opt/gtest
-          key: ${{ runner.os }}-gtest-v1
+          key: ${{ runner.os }}-gtest-v2
 
       - name: Install Google Test
         if: steps.cache-gtest.outputs.cache-hit != 'true'
         run: |
-          wget -q https://github.com/google/googletest/archive/refs/tags/release-1.11.0.tar.gz
-          tar xf release-1.11.0.tar.gz
-          cd googletest-release-1.11.0
+          wget -q https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz
+          tar xf v1.17.0.tar.gz
+          cd googletest-1.17.0
           cmake -B build -DCMAKE_INSTALL_PREFIX=/opt/gtest
           cmake --build build -j$(nproc)
           sudo cmake --install build
