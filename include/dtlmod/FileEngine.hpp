@@ -41,6 +41,15 @@ class FileEngine : public Engine {
   bool sub_transaction_in_progress_        = false;
   unsigned int subs_completed_current_tx_  = 0;
 
+  // As in the StagingEngine, each actor keeps track of the last transaction it went through (completed, aborted, or
+  // skipped because it was canceled before the actor started it), so that every actor skips a canceled transaction on
+  // its own, whatever its arrival order.
+  std::map<sg4::ActorPtr, unsigned int> pub_last_transaction_;
+  std::map<sg4::ActorPtr, unsigned int> sub_last_transaction_;
+  // The last transaction some publisher entered end_transaction() for. Publishers wait for each other at the barrier
+  // there, so a publisher that skips this very transaction must go through that barrier too.
+  unsigned int pub_ending_transaction_id_ = 0;
+
   void create_transport(const Transport::Method& transport_method) override;
   [[nodiscard]] const std::shared_ptr<sgfs::FileSystem>& get_file_system() const noexcept { return file_system_; }
   [[nodiscard]] std::string get_path_to_dataset() const;

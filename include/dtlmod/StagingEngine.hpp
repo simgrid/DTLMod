@@ -7,6 +7,7 @@
 #define __DTLMOD_ENGINE_STAGING_HPP__
 
 #include <atomic>
+#include <map>
 #include <set>
 
 #include "dtlmod/Engine.hpp"
@@ -35,12 +36,25 @@ class StagingEngine : public Engine {
   // Subscribers that created their rendez-vous points with the publishers, at their first transaction
   std::set<sg4::ActorPtr> subscribers_with_rendez_vous_points_;
 
+  // The transaction ids above are shared by all the publishers (resp. subscribers) of the Engine. Each actor also keeps
+  // track of the last transaction it went through (completed, aborted, or skipped because it was canceled before the
+  // actor started it), so that every actor skips a canceled transaction on its own, whatever its arrival order.
+  std::map<sg4::ActorPtr, unsigned int> pub_last_transaction_;
+  std::map<sg4::ActorPtr, unsigned int> sub_last_transaction_;
+  // The last transaction some publisher (resp. subscriber) entered end_transaction() for. Those actors wait for the
+  // others at the barriers there, so an actor that skips this very transaction must go through these barriers too.
+  // Nobody can be ending a later one: no actor gets past these barriers before all the others reached them.
+  unsigned int pub_ending_transaction_id_ = 0;
+  unsigned int sub_ending_transaction_id_ = 0;
+
   void create_transport(const Transport::Method& transport_method) override;
   void begin_pub_transaction() override;
   void end_pub_transaction() override;
   void pub_close() override;
+  [[noreturn]] void skip_canceled_pub_transaction(unsigned int transaction_id);
+  [[noreturn]] void skip_canceled_sub_transaction(unsigned int transaction_id);
   void begin_sub_transaction() override;
-  void await_first_pub_transaction();
+  void await_first_pub_transaction(unsigned int transaction_id);
   void await_completed_pub_transaction();
   void end_sub_transaction() override;
   void sub_close() override;

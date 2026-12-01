@@ -109,7 +109,7 @@ void Engine::cancel_transaction(unsigned int transaction_id)
     return;
   // transaction_id == 0 means no transaction has started yet; treat as T1 so all checks against
   // (current + 1 >= 1) still fire correctly.
-  canceled_transaction_id_.store(transaction_id == 0 ? 1 : transaction_id);
+  canceled_transactions_.insert(transaction_id == 0 ? 1 : transaction_id);
   cancel_activities();
 }
 

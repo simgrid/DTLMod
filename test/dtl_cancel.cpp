@@ -1169,3 +1169,308 @@ TEST_F(DTLCancelTest, CancelStagingTransaction_MultipleSubscribers_Mailbox)
     }
   });
 }
+
+// A transaction canceled before any publisher started it must be skipped by every publisher, each in its own
+// begin_transaction(), whatever their arrival order. The four publishers arrive one after the other, after the
+// cancellation: each must get a TransactionCanceledException for T1, then all of them carry on with T2, which the
+// subscriber must receive as its own T2. The transaction ids are shared by the publishers of the Engine, so the first
+// one to skip T1 used to make the others start T2 in place of T1 (and then T3 in place of T2, which nobody would ever
+// subscribe to).
+TEST_F(DTLCancelTest, CancelStagingTransaction_MultiplePublishers_CanceledBeforeTheyStart_Mailbox)
+{
+  DO_TEST_WITH_FORK([this]() {
+    this->setup_staging_platform();
+    std::array<bool, 4> pub_skipped = {false, false, false, false};
+    std::array<bool, 4> pub_done    = {false, false, false, false};
+    bool sub_skipped                = false;
+    size_t received                 = 0;
+
+    for (size_t i = 0; i < 4; i++) {
+      sg4::Host::by_name("host-" + std::to_string(i) + ".prod")
+          ->add_actor("Pub" + std::to_string(i), [i, &pub_skipped, &pub_done]() {
+            auto dtl    = dtlmod::DTL::connect();
+            auto stream = dtl->add_stream("my-output");
+            stream->set_engine_type(dtlmod::Engine::Type::Staging);
+            stream->set_transport_method(dtlmod::Transport::Method::Mailbox);
+            auto var    = stream->define_variable("var", {1000, 1000}, {0, 250 * i}, {1000, 250}, sizeof(double));
+            auto engine = stream->open("my-output", dtlmod::Stream::Mode::Publish);
+
+            sg4::this_actor::sleep_for(1.0 + 0.1 * i); // arrive after the cancellation, one after the other
+            try {
+              engine->begin_transaction();
+            } catch (const dtlmod::TransactionCanceledException&) {
+              XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+              pub_skipped[i] = true;
+            }
+            engine->begin_transaction();
+            engine->put(var);
+            engine->end_transaction();
+            engine->close();
+            pub_done[i] = true;
+            dtlmod::DTL::disconnect();
+          });
+    }
+
+    sg4::Host::by_name("host-0.cons")->add_actor("SubTestActor", [&sub_skipped, &received]() {
+      auto dtl     = dtlmod::DTL::connect();
+      auto stream  = dtl->add_stream("my-output");
+      auto engine  = stream->open("my-output", dtlmod::Stream::Mode::Subscribe);
+      auto var_sub = stream->inquire_variable("var");
+
+      sg4::Host::by_name("host-1.cons")->add_actor("Canceller", [engine]() {
+        sg4::this_actor::sleep_for(0.5);
+        XBT_INFO("Cancelling the transaction");
+        engine->cancel_transaction(engine->get_current_transaction());
+      });
+
+      try {
+        engine->begin_transaction(); // waits for the publishers, until the cancellation
+      } catch (const dtlmod::TransactionCanceledException&) {
+        XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+        sub_skipped = true;
+      }
+      engine->begin_transaction();
+      engine->get(var_sub);
+      engine->end_transaction();
+      received = var_sub->get_local_size();
+      engine->close();
+      dtlmod::DTL::disconnect();
+    });
+
+    ASSERT_NO_THROW(sg4::Engine::get_instance()->run());
+    for (size_t i = 0; i < 4; i++) {
+      ASSERT_TRUE(pub_skipped[i]) << "publisher " << i << " did not skip the canceled T1";
+      ASSERT_TRUE(pub_done[i]) << "publisher " << i << " did not complete T2 and close the engine";
+    }
+    ASSERT_TRUE(sub_skipped);
+    ASSERT_EQ(received, 1000 * 1000 * sizeof(double));
+  });
+}
+
+// Same on the subscriber side: a transaction canceled before it started must be skipped by every subscriber. The first
+// subscriber waits for the publisher when the transaction is canceled, the second one only arrives afterwards, and the
+// publisher even later. All of them must skip T1 and then exchange T2.
+TEST_F(DTLCancelTest, CancelStagingTransaction_MultipleSubscribers_CanceledBeforeTheyStart_Mailbox)
+{
+  DO_TEST_WITH_FORK([this]() {
+    this->setup_staging_platform();
+    bool pub_skipped                = false;
+    bool pub_done                   = false;
+    std::array<bool, 2> sub_skipped = {false, false};
+    std::array<size_t, 2> received  = {0, 0};
+
+    sg4::Host::by_name("host-0.prod")->add_actor("PubTestActor", [&pub_skipped, &pub_done]() {
+      auto dtl    = dtlmod::DTL::connect();
+      auto stream = dtl->add_stream("my-output");
+      stream->set_engine_type(dtlmod::Engine::Type::Staging);
+      stream->set_transport_method(dtlmod::Transport::Method::Mailbox);
+      auto var    = stream->define_variable("var", {1000, 1000}, {0, 0}, {1000, 1000}, sizeof(double));
+      auto engine = stream->open("my-output", dtlmod::Stream::Mode::Publish);
+
+      sg4::Host::by_name("host-1.prod")->add_actor("Canceller", [engine]() {
+        sg4::this_actor::sleep_for(0.5);
+        XBT_INFO("Cancelling the transaction");
+        engine->cancel_transaction(engine->get_current_transaction());
+      });
+
+      sg4::this_actor::sleep_for(2.0);
+      try {
+        engine->begin_transaction();
+      } catch (const dtlmod::TransactionCanceledException&) {
+        XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+        pub_skipped = true;
+      }
+      engine->begin_transaction();
+      engine->put(var);
+      engine->end_transaction();
+      engine->close();
+      pub_done = true;
+      dtlmod::DTL::disconnect();
+    });
+
+    for (size_t i = 0; i < 2; i++)
+      sg4::Host::by_name("host-" + std::to_string(i) + ".cons")
+          ->add_actor("SubTestActor" + std::to_string(i), [i, &sub_skipped, &received]() {
+            auto dtl     = dtlmod::DTL::connect();
+            auto stream  = dtl->add_stream("my-output");
+            auto engine  = stream->open("my-output", dtlmod::Stream::Mode::Subscribe);
+            auto var_sub = stream->inquire_variable("var");
+            var_sub->set_selection({500 * i, 0}, {500, 1000});
+
+            sg4::this_actor::sleep_for(i * 1.0); // the second subscriber arrives after the cancellation
+            try {
+              engine->begin_transaction();
+            } catch (const dtlmod::TransactionCanceledException&) {
+              XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+              sub_skipped[i] = true;
+            }
+            engine->begin_transaction();
+            engine->get(var_sub);
+            engine->end_transaction();
+            received[i] = var_sub->get_local_size();
+            engine->close();
+            dtlmod::DTL::disconnect();
+          });
+
+    ASSERT_NO_THROW(sg4::Engine::get_instance()->run());
+    ASSERT_TRUE(pub_skipped);
+    ASSERT_TRUE(pub_done);
+    for (size_t i = 0; i < 2; i++) {
+      ASSERT_TRUE(sub_skipped[i]) << "subscriber " << i << " did not skip the canceled T1";
+      ASSERT_EQ(received[i], 500 * 1000 * sizeof(double)) << "subscriber " << i << " did not receive T2";
+    }
+  });
+}
+
+// A publisher that skips a canceled transaction while another publisher is already ending it must go through the
+// barriers of end_transaction() too: the publishers wait there for each other. The first publisher starts T1 and waits
+// in end_transaction() for the second one, which arrives after the cancellation. Both must leave T1 with a
+// TransactionCanceledException, then exchange T2 with the subscriber.
+TEST_F(DTLCancelTest, CancelStagingTransaction_LatePublisher_OtherOneEnding_Mailbox)
+{
+  DO_TEST_WITH_FORK([this]() {
+    this->setup_staging_platform();
+    std::array<bool, 2> pub_canceled = {false, false};
+    std::array<bool, 2> pub_done     = {false, false};
+    bool sub_canceled                = false;
+    size_t received                  = 0;
+
+    for (size_t i = 0; i < 2; i++) {
+      sg4::Host::by_name("host-" + std::to_string(i) + ".prod")
+          ->add_actor("Pub" + std::to_string(i), [i, &pub_canceled, &pub_done]() {
+            auto dtl    = dtlmod::DTL::connect();
+            auto stream = dtl->add_stream("my-output");
+            stream->set_engine_type(dtlmod::Engine::Type::Staging);
+            stream->set_transport_method(dtlmod::Transport::Method::Mailbox);
+            auto var    = stream->define_variable("var", {1000, 1000}, {0, 500 * i}, {1000, 500}, sizeof(double));
+            auto engine = stream->open("my-output", dtlmod::Stream::Mode::Publish);
+
+            sg4::this_actor::sleep_for(i * 1.0); // the second publisher arrives after the cancellation
+            try {
+              engine->begin_transaction();
+              engine->put(var);
+              engine->end_transaction(); // the first publisher waits here for the second one
+            } catch (const dtlmod::TransactionCanceledException&) {
+              XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+              pub_canceled[i] = true;
+            }
+            engine->begin_transaction();
+            engine->put(var);
+            engine->end_transaction();
+            engine->close();
+            pub_done[i] = true;
+            dtlmod::DTL::disconnect();
+          });
+    }
+
+    sg4::Host::by_name("host-0.cons")->add_actor("SubTestActor", [&sub_canceled, &received]() {
+      auto dtl     = dtlmod::DTL::connect();
+      auto stream  = dtl->add_stream("my-output");
+      auto engine  = stream->open("my-output", dtlmod::Stream::Mode::Subscribe);
+      auto var_sub = stream->inquire_variable("var");
+
+      sg4::Host::by_name("host-1.cons")->add_actor("Canceller", [engine]() {
+        sg4::this_actor::sleep_for(0.5);
+        XBT_INFO("Cancelling the transaction");
+        engine->cancel_transaction(engine->get_current_transaction());
+      });
+
+      try {
+        engine->begin_transaction();
+        engine->get(var_sub);
+        engine->end_transaction();
+      } catch (const dtlmod::TransactionCanceledException&) {
+        XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+        sub_canceled = true;
+      }
+      engine->begin_transaction();
+      engine->get(var_sub);
+      engine->end_transaction();
+      received = var_sub->get_local_size();
+      engine->close();
+      dtlmod::DTL::disconnect();
+    });
+
+    ASSERT_NO_THROW(sg4::Engine::get_instance()->run());
+    for (size_t i = 0; i < 2; i++) {
+      ASSERT_TRUE(pub_canceled[i]) << "publisher " << i << " did not see the cancellation of T1";
+      ASSERT_TRUE(pub_done[i]) << "publisher " << i << " did not complete T2 and close the engine";
+    }
+    ASSERT_TRUE(sub_canceled);
+    ASSERT_EQ(received, 1000 * 1000 * sizeof(double));
+  });
+}
+
+// Same as CancelStagingTransaction_MultiplePublishers_CanceledBeforeTheyStart_Mailbox with a File Engine: the two
+// publishers arrive after the cancellation of T1, must each skip it, and then exchange T2 with the subscriber. A
+// canceled transaction used to stay the next one of every publisher, which could then never start any other one.
+TEST_F(DTLCancelTest, CancelFileEngineTransaction_MultiplePublishers_CanceledBeforeTheyStart)
+{
+  DO_TEST_WITH_FORK([this]() {
+    this->setup_file_platform();
+    std::array<bool, 2> pub_skipped = {false, false};
+    std::array<bool, 2> pub_done    = {false, false};
+    bool sub_skipped                = false;
+    size_t received                 = 0;
+
+    for (size_t i = 0; i < 2; i++) {
+      sg4::Host::by_name("node-" + std::to_string(i))
+          ->add_actor("Pub" + std::to_string(i), [i, &pub_skipped, &pub_done]() {
+            auto dtl    = dtlmod::DTL::connect();
+            auto stream = dtl->add_stream("my-output");
+            stream->set_transport_method(dtlmod::Transport::Method::File);
+            stream->set_engine_type(dtlmod::Engine::Type::File);
+            auto var    = stream->define_variable("var", {1000, 1000}, {0, 500 * i}, {1000, 500}, sizeof(double));
+            auto engine = stream->open("cluster:my_fs:/pfs/my-output", dtlmod::Stream::Mode::Publish);
+
+            sg4::this_actor::sleep_for(1.0 + 0.1 * i); // arrive after the cancellation, one after the other
+            try {
+              engine->begin_transaction();
+            } catch (const dtlmod::TransactionCanceledException&) {
+              XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+              pub_skipped[i] = true;
+            }
+            engine->begin_transaction();
+            engine->put(var);
+            engine->end_transaction();
+            engine->close();
+            pub_done[i] = true;
+            dtlmod::DTL::disconnect();
+          });
+    }
+
+    sg4::Host::by_name("node-2")->add_actor("SubTestActor", [&sub_skipped, &received]() {
+      auto dtl     = dtlmod::DTL::connect();
+      auto stream  = dtl->add_stream("my-output");
+      auto engine  = stream->open("cluster:my_fs:/pfs/my-output", dtlmod::Stream::Mode::Subscribe);
+      auto var_sub = stream->inquire_variable("var");
+
+      sg4::Host::by_name("node-3")->add_actor("Canceller", [engine]() {
+        sg4::this_actor::sleep_for(0.5);
+        XBT_INFO("Cancelling the transaction");
+        engine->cancel_transaction(engine->get_current_transaction());
+      });
+
+      try {
+        engine->begin_transaction(); // waits for the publishers, until the cancellation
+      } catch (const dtlmod::TransactionCanceledException&) {
+        XBT_INFO("Caught TransactionCanceledException for T1, as expected");
+        sub_skipped = true;
+      }
+      engine->begin_transaction();
+      engine->get(var_sub);
+      engine->end_transaction();
+      received = var_sub->get_local_size();
+      engine->close();
+      dtlmod::DTL::disconnect();
+    });
+
+    ASSERT_NO_THROW(sg4::Engine::get_instance()->run());
+    for (size_t i = 0; i < 2; i++) {
+      ASSERT_TRUE(pub_skipped[i]) << "publisher " << i << " did not skip the canceled T1";
+      ASSERT_TRUE(pub_done[i]) << "publisher " << i << " did not complete T2 and close the engine";
+    }
+    ASSERT_TRUE(sub_skipped);
+    ASSERT_EQ(received, 1000 * 1000 * sizeof(double));
+  });
+}

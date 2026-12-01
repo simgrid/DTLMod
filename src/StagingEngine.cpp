@@ -11,6 +11,8 @@
 #include <simgrid/s4u/Engine.hpp>
 #include <simgrid/s4u/MessageQueue.hpp>
 
+#include <algorithm>
+
 #include "dtlmod/DTL.hpp"
 #include "dtlmod/DTLException.hpp"
 #include "dtlmod/StagingEngine.hpp"
@@ -66,17 +68,32 @@ std::shared_ptr<StagingTransport> StagingEngine::get_staging_transport() const
   return transport;
 } // LCOV_EXCL_LINE
 
+// The next transaction of the calling publisher was canceled before it started it: skip it, so that its next call
+// starts the following one. Each publisher skips it on its own: the first one to do so must not make the others start
+// the following transaction in place of the canceled one.
+void StagingEngine::skip_canceled_pub_transaction(unsigned int transaction_id)
+{
+  pub_last_transaction_[sg4::Actor::self()] = transaction_id;
+  current_pub_transaction_id_               = std::max(current_pub_transaction_id_, transaction_id);
+  XBT_DEBUG("Publish Transaction %u canceled before %s started it: skip it", transaction_id,
+            sg4::Actor::self()->get_cname());
+  // Other publishers already ending this transaction wait for this one at the two barriers of end_pub_transaction()
+  if (pub_ending_transaction_id_ == transaction_id) {
+    (void)get_publishers().is_last_at_barrier();
+    (void)get_publishers().is_last_at_barrier();
+  }
+  throw TransactionCanceledException(XBT_THROW_POINT);
+}
+
 void StagingEngine::begin_pub_transaction()
 {
-  // The next transaction was canceled before it started: skip it, so that the next call starts the following one
-  if (!pub_transaction_in_progress_ && is_transaction_canceled(current_pub_transaction_id_ + 1)) {
-    current_pub_transaction_id_++;
-    throw TransactionCanceledException(XBT_THROW_POINT);
-  }
+  const unsigned int transaction_id = pub_last_transaction_[sg4::Actor::self()] + 1;
+  if (is_transaction_canceled(transaction_id))
+    skip_canceled_pub_transaction(transaction_id);
 
   if (!pub_transaction_in_progress_) {
     pub_transaction_in_progress_ = true;
-    current_pub_transaction_id_++;
+    current_pub_transaction_id_  = transaction_id;
     XBT_DEBUG("Publish Transaction %u started by %s", current_pub_transaction_id_, sg4::Actor::self()->get_cname());
     // Start the first transaction by notifying subscribers that all publishers are here
     if (completed_pub_transaction_id_ == 0) {
@@ -116,7 +133,8 @@ void StagingEngine::begin_pub_transaction()
   }
   if (is_transaction_canceled(current_pub_transaction_id_)) {
     // Abort this transaction, so that the next call starts the following one
-    pub_transaction_in_progress_ = false;
+    pub_transaction_in_progress_              = false;
+    pub_last_transaction_[sg4::Actor::self()] = current_pub_transaction_id_;
     throw TransactionCanceledException(XBT_THROW_POINT);
   }
   // Publisher has been notified by subscribers, it can proceed with the transaction
@@ -124,6 +142,7 @@ void StagingEngine::begin_pub_transaction()
 
 void StagingEngine::end_pub_transaction()
 {
+  pub_ending_transaction_id_ = std::max(pub_ending_transaction_id_, current_pub_transaction_id_);
   // This is the end of the first transaction, create a barrier
   if (auto pub_barrier = get_publishers().get_or_create_barrier())
     XBT_DEBUG("Barrier created for %zu publishers", get_publishers().count());
@@ -160,6 +179,7 @@ void StagingEngine::end_pub_transaction()
   // immediately start their next transaction.
   auto tid                     = current_pub_transaction_id_;
   pub_transaction_in_progress_ = false;
+  pub_last_transaction_[self]  = tid;
   // All the publishers go through this barrier, even when the transaction is canceled: one that would leave early
   // would block the others here forever.
   if (get_publishers().is_last_at_barrier())
@@ -211,16 +231,15 @@ void StagingEngine::pub_close()
 // Block until the first publisher opens a transaction. Called only for the very first subscribe transaction, to learn
 // how many publishers there are before creating the rendez-vous points. No subscriber counter has been touched yet,
 // so the cancel/end-of-stream exits here need no rollback.
-void StagingEngine::await_first_pub_transaction()
+void StagingEngine::await_first_pub_transaction(unsigned int transaction_id)
 {
   std::unique_lock lock(*get_subscribers().get_mutex());
-  while (!is_transaction_canceled(current_sub_transaction_id_ + 1) && current_pub_transaction_id_ == 0 &&
-         !pub_stream_ended())
+  while (!is_transaction_canceled(transaction_id) && current_pub_transaction_id_ == 0 && !pub_stream_ended())
     first_pub_transaction_started_->wait(lock);
-  // The next transaction was canceled before it started: skip it, as in begin_sub_transaction()
-  if (!sub_transaction_in_progress_ && is_transaction_canceled(current_sub_transaction_id_ + 1)) {
-    current_sub_transaction_id_++;
-    throw TransactionCanceledException(XBT_THROW_POINT);
+  // The transaction was canceled before it started: skip it, as in begin_sub_transaction()
+  if (is_transaction_canceled(transaction_id)) {
+    lock.unlock();
+    skip_canceled_sub_transaction(transaction_id);
   }
   // All publishers closed before ever completing a transaction: nothing will ever come. Checking the completed (and
   // not the current) transaction id matters, as the first publisher to close increments the current one.
@@ -244,35 +263,53 @@ void StagingEngine::await_completed_pub_transaction()
   // and learn about the cancellation together when they end the transaction.
   if (is_transaction_canceled(current_sub_transaction_id_) &&
       completed_pub_transaction_id_ < current_sub_transaction_id_) {
-    sub_transaction_in_progress_ = false;
+    sub_transaction_in_progress_              = false;
+    sub_last_transaction_[sg4::Actor::self()] = current_sub_transaction_id_;
     num_subscribers_starting_--;
     throw TransactionCanceledException(XBT_THROW_POINT);
   }
   if (completed_pub_transaction_id_ < current_sub_transaction_id_ && pub_stream_ended()) {
-    sub_transaction_in_progress_ = false;
+    sub_transaction_in_progress_              = false;
+    sub_last_transaction_[sg4::Actor::self()] = current_sub_transaction_id_;
     num_subscribers_starting_--;
     throw EndOfStreamException(XBT_THROW_POINT);
   }
 }
 
+// The next transaction of the calling subscriber was canceled before it started it: skip it, so that its next call
+// starts the following one. Each subscriber skips it on its own, as publishers do.
+void StagingEngine::skip_canceled_sub_transaction(unsigned int transaction_id)
+{
+  sub_last_transaction_[sg4::Actor::self()] = transaction_id;
+  current_sub_transaction_id_               = std::max(current_sub_transaction_id_, transaction_id);
+  XBT_DEBUG("Subscribe Transaction %u canceled before %s started it: skip it", transaction_id,
+            sg4::Actor::self()->get_cname());
+  // Other subscribers already ending this transaction wait for this one at the two barriers of end_sub_transaction().
+  // The last one at the first barrier waits for (here, drains) the transfers of the transaction.
+  if (sub_ending_transaction_id_ == transaction_id) {
+    if (get_subscribers().is_last_at_barrier())
+      drain(get_sub_transaction());
+    (void)get_subscribers().is_last_at_barrier();
+  }
+  throw TransactionCanceledException(XBT_THROW_POINT);
+}
+
 void StagingEngine::begin_sub_transaction()
 {
-  // The next transaction was canceled before it started: skip it, so that the next call starts the following one
-  if (!sub_transaction_in_progress_ && is_transaction_canceled(current_sub_transaction_id_ + 1)) {
-    current_sub_transaction_id_++;
-    throw TransactionCanceledException(XBT_THROW_POINT);
-  }
+  auto self                         = sg4::Actor::self();
+  const unsigned int transaction_id = sub_last_transaction_[self] + 1;
+  if (is_transaction_canceled(transaction_id))
+    skip_canceled_sub_transaction(transaction_id);
 
   // This is the first transaction of this subscriber, which may not be the first transaction of the stream if another
   // subscriber started before
-  auto self = sg4::Actor::self();
   if (subscribers_with_rendez_vous_points_.find(self) == subscribers_with_rendez_vous_points_.end()) {
-    await_first_pub_transaction();
+    await_first_pub_transaction(transaction_id);
     subscribers_with_rendez_vous_points_.insert(self);
   }
 
   if (!sub_transaction_in_progress_) {
-    current_sub_transaction_id_++;
+    current_sub_transaction_id_  = transaction_id;
     sub_transaction_in_progress_ = true;
   }
 
@@ -292,6 +329,7 @@ void StagingEngine::begin_sub_transaction()
 
 void StagingEngine::end_sub_transaction()
 {
+  sub_ending_transaction_id_ = std::max(sub_ending_transaction_id_, current_sub_transaction_id_);
   // This is the end of the first transaction, create a barrier
   if (auto sub_barrier = get_subscribers().get_or_create_barrier())
     XBT_DEBUG("Barrier created for %zu subscribers", get_subscribers().count());
@@ -320,8 +358,9 @@ void StagingEngine::end_sub_transaction()
 
   // Mark this transaction as over and decrease counter for next iteration. This must be done before the barrier below:
   // the subscribers it releases can immediately start their next transaction.
-  auto tid                     = current_sub_transaction_id_;
-  sub_transaction_in_progress_ = false;
+  auto tid                                  = current_sub_transaction_id_;
+  sub_transaction_in_progress_              = false;
+  sub_last_transaction_[sg4::Actor::self()] = tid;
   num_subscribers_starting_--;
   XBT_DEBUG("Subscribe Transaction %u end by %s (%u/%lu)", tid, sg4::Actor::self()->get_cname(),
             num_subscribers_starting_.load(), get_subscribers().count());

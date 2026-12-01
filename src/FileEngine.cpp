@@ -14,6 +14,8 @@
 #include <simgrid/s4u/Engine.hpp>
 #include <simgrid/s4u/MessageQueue.hpp>
 
+#include <algorithm>
+
 #include "dtlmod/DTL.hpp"
 #include "dtlmod/DTLException.hpp"
 #include "dtlmod/FileEngine.hpp"
@@ -100,14 +102,25 @@ std::string FileEngine::get_path_to_dataset() const
 
 void FileEngine::begin_pub_transaction()
 {
-  if (is_transaction_canceled(current_pub_transaction_id_ + 1))
-    throw TransactionCanceledException(XBT_THROW_POINT);
+  auto self                         = sg4::Actor::self();
+  const unsigned int transaction_id = pub_last_transaction_[self] + 1;
 
-  auto self = sg4::Actor::self();
+  // The next transaction of this publisher was canceled before it started it: skip it, so that its next call starts
+  // the following one. Each publisher skips it on its own.
+  if (is_transaction_canceled(transaction_id)) {
+    pub_last_transaction_[self] = transaction_id;
+    current_pub_transaction_id_ = std::max(current_pub_transaction_id_, transaction_id);
+    XBT_DEBUG("Publish Transaction %u canceled before %s started it: skip it", transaction_id, self->get_cname());
+    // Other publishers already ending this transaction wait for this one at the barrier of end_pub_transaction(). The
+    // last one there marks the transaction as over.
+    if (pub_ending_transaction_id_ == transaction_id && get_publishers().is_last_at_barrier())
+      pub_transaction_in_progress_ = false;
+    throw TransactionCanceledException(XBT_THROW_POINT);
+  }
 
   if (!pub_transaction_in_progress_) {
     pub_transaction_in_progress_ = true;
-    current_pub_transaction_id_++;
+    current_pub_transaction_id_  = transaction_id;
     XBT_DEBUG("Publish Transaction %u started by %s", current_pub_transaction_id_, sg4::Actor::self()->get_cname());
   }
 
@@ -119,8 +132,10 @@ void FileEngine::begin_pub_transaction()
       std::unique_lock lock(*(get_publishers().get_mutex()));
       pub_activities_completed_->wait(lock);
     }
-    if (is_transaction_canceled(current_pub_transaction_id_))
+    if (is_transaction_canceled(current_pub_transaction_id_)) {
+      pub_last_transaction_[self] = current_pub_transaction_id_;
       throw TransactionCanceledException(XBT_THROW_POINT);
+    }
     XBT_DEBUG("All on-flight publish activities are completed. Proceed with the current transaction.");
     get_file_transport()->clear_to_write_in_transaction(self);
   }
@@ -128,8 +143,10 @@ void FileEngine::begin_pub_transaction()
 
 void FileEngine::end_pub_transaction()
 {
-  auto self      = sg4::Actor::self();
-  auto transport = get_file_transport();
+  auto self                   = sg4::Actor::self();
+  auto transport              = get_file_transport();
+  pub_ending_transaction_id_  = std::max(pub_ending_transaction_id_, current_pub_transaction_id_);
+  pub_last_transaction_[self] = current_pub_transaction_id_;
 
   // This is the end of the first transaction, create a barrier
   if (auto pub_barrier = get_publishers().get_or_create_barrier())
@@ -154,8 +171,9 @@ void FileEngine::end_pub_transaction()
     // Mark this transaction as over
     pub_transaction_in_progress_ = false;
     // A new pub transaction has been completed, notify subscribers
+    // Transactions canceled before they started were never completed: the ids may jump
+    completed_pub_transaction_id_ = current_pub_transaction_id_;
     XBT_DEBUG("Notify subscribers that transaction %u is over", completed_pub_transaction_id_);
-    completed_pub_transaction_id_++;
     pub_transaction_completed_->notify_all();
   }
 }
@@ -198,13 +216,21 @@ void FileEngine::pub_close()
 
 void FileEngine::begin_sub_transaction()
 {
-  if (is_transaction_canceled(current_sub_transaction_id_ + 1))
+  auto self                         = sg4::Actor::self();
+  const unsigned int transaction_id = sub_last_transaction_[self] + 1;
+
+  // The next transaction of this subscriber was canceled before it started it: skip it, as publishers do
+  if (is_transaction_canceled(transaction_id)) {
+    sub_last_transaction_[self] = transaction_id;
+    current_sub_transaction_id_ = std::max(current_sub_transaction_id_, transaction_id);
+    XBT_DEBUG("Subscribe Transaction %u canceled before %s started it: skip it", transaction_id, self->get_cname());
     throw TransactionCanceledException(XBT_THROW_POINT);
+  }
 
   // Only one subscriber has to do this
   if (!sub_transaction_in_progress_) {
     sub_transaction_in_progress_ = true;
-    current_sub_transaction_id_++;
+    current_sub_transaction_id_  = transaction_id;
     XBT_DEBUG("Subscribe Transaction %u started by %s", current_sub_transaction_id_, sg4::Actor::self()->get_cname());
   }
 
@@ -218,10 +244,12 @@ void FileEngine::begin_sub_transaction()
     }
     if (is_transaction_canceled(current_sub_transaction_id_)) {
       sub_transaction_in_progress_ = false;
+      sub_last_transaction_[self]  = current_sub_transaction_id_;
       throw TransactionCanceledException(XBT_THROW_POINT);
     }
     if (completed_pub_transaction_id_ < current_sub_transaction_id_ && pub_stream_ended()) {
       sub_transaction_in_progress_ = false;
+      sub_last_transaction_[self]  = current_sub_transaction_id_;
       throw EndOfStreamException(XBT_THROW_POINT);
     }
     XBT_DEBUG("Publishers stored metadata for that transaction, proceed");
@@ -229,14 +257,16 @@ void FileEngine::begin_sub_transaction()
     // All publishers have already closed (so the wait above is skipped) and the transaction we want was never
     // produced. Without this the subscriber would fall through and read data that does not exist.
     sub_transaction_in_progress_ = false;
+    sub_last_transaction_[self]  = current_sub_transaction_id_;
     throw EndOfStreamException(XBT_THROW_POINT);
   }
 }
 
 void FileEngine::end_sub_transaction()
 {
-  auto self      = sg4::Actor::self();
-  auto transport = get_file_transport();
+  auto self                   = sg4::Actor::self();
+  auto transport              = get_file_transport();
+  sub_last_transaction_[self] = current_sub_transaction_id_;
 
   // The files subscribers need to read may not have been fully written. Wait to be notified completion of the publish
   // activities

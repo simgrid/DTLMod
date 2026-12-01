@@ -17,6 +17,7 @@
 #include <xbt/log.h>
 
 #include <atomic>
+#include <set>
 #include <string>
 
 #include "dtlmod/ActorRegistry.hpp"
@@ -58,7 +59,9 @@ private:
   bool simulate_memory_copy_ = false;
 
   bool pub_ever_present_ = false;
-  std::atomic<unsigned int> canceled_transaction_id_{0};
+  // A canceled transaction stays canceled: an actor that only reaches it later must still skip it, even if other
+  // transactions were canceled in the meantime.
+  std::set<unsigned int> canceled_transactions_;
   std::atomic<bool> pub_stream_ended_{false};
 
   ActorRegistry publishers_;
@@ -120,10 +123,10 @@ protected:
   // Simulate the cost of a local memory copy as a loopback network transfer on the calling actor's host.
   void simulate_memory_copy_overhead(size_t bytes) const;
 
-  [[nodiscard]] bool is_canceled() const noexcept { return canceled_transaction_id_ != 0; }
+  [[nodiscard]] bool is_canceled() const noexcept { return not canceled_transactions_.empty(); }
   [[nodiscard]] bool is_transaction_canceled(unsigned int tx_id) const noexcept
   {
-    return canceled_transaction_id_ == tx_id;
+    return canceled_transactions_.find(tx_id) != canceled_transactions_.end();
   }
 
   // Set once the last publisher has closed the engine: no further transaction will ever be produced, so a subscriber
