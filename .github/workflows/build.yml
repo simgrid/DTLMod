@@ -128,8 +128,8 @@ jobs:
       - name: Generate coverage report
         run: |
           cd build
-          lcov --keep-going --ignore-errors mismatch --directory . --capture --output-file coverage.info
-          lcov --ignore-errors mismatch --remove coverage.info '*/test/*' '*/bindings/*' -o coverage.info
+          lcov --keep-going --ignore-errors mismatch,inconsistent --directory . --capture --output-file coverage.info
+          lcov --ignore-errors mismatch,inconsistent --remove coverage.info '*/test/*' '*/bindings/*' -o coverage.info
           gcovr --root .. -e '../test' -e '../src/bindings' --sonarqube -o coverage.xml --exclude-throw-branches \
                 --gcov-ignore-parse-errors --exclude-unreachable-branches
           # Strip branch attributes so SonarQube uses line coverage only
