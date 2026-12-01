@@ -1,3 +1,5 @@
+
+
 <!DOCTYPE html>
 <html class="writer-html5" lang="en" data-content_root="./">
 <head>
@@ -5,26 +7,25 @@
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>The DTLMod programming interface &mdash; DTLMod  documentation</title>
-      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=fa44fd50" />
-      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=86f27845" />
-      <link rel="stylesheet" type="text/css" href="_static/copybutton.css?v=8f9e6779" />
-      <link rel="stylesheet" type="text/css" href="_static/tabs.css?v=a5c4661c" />
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=98b44b8a" />
+      <link rel="stylesheet" type="text/css" href="_static/copybutton.css?v=76b2166b" />
       <link rel="stylesheet" type="text/css" href="_static/showfile.css" />
+      <link rel="stylesheet" type="text/css" href="_static/tabs.css?v=a5c4661c" />
       <link rel="stylesheet" type="text/css" href="_static/css/custom.css?v=ff761f78" />
 
   
     <link rel="shortcut icon" href="_static/favicon.png"/>
-  
-        <script src="_static/jquery.js?v=8dae8fb0"></script>
-        <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-        <script src="_static/documentation_options.js?v=5929fcd5"></script>
-        <script src="_static/doctools.js?v=888ff710"></script>
-        <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
-        <script src="_static/clipboard.min.js?v=66b4909c"></script>
-        <script src="_static/copybutton.js?v=d509b16f"></script>
-        <script src="_static/tabs.js?v=3030b3cb"></script>
-        <script src="_static/showfile.js"></script>
-        <script async="async" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+      <script src="_static/jquery.js?v=958b65b0"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=5929fcd5"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+      <script src="_static/clipboard.min.js?v=66b4909c"></script>
+      <script src="_static/copybutton.js?v=30646c52"></script>
+      <script src="_static/showfile.js"></script>
+      <script async="async" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+      <script src="_static/tabs.js?v=3030b3cb"></script>
     <script src="_static/js/theme.js"></script>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
@@ -44,9 +45,6 @@
             
               <img src="_static/DTLMod_logo.png" class="logo" alt="Logo"/>
           </a>
-              <div class="version">
-                0.6
-              </div>
 <div role="search">
   <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
     <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
@@ -142,7 +140,8 @@
              
   <section id="the-dtlmod-programming-interface">
 <span id="dtlmod-api"></span><h1>The DTLMod programming interface<a class="headerlink" href="#the-dtlmod-programming-interface" title="Link to this heading"></a></h1>
-<a class="reference internal image-reference" href="_images/DTL-overview.png"><img alt="_images/DTL-overview.png" class="align-center" src="_images/DTL-overview.png" style="width: 80%;" /></a>
+<a class="reference internal image-reference" href="_images/DTL-overview.png"><img alt="_images/DTL-overview.png" class="align-center" src="_images/DTL-overview.png" style="width: 80%;" />
+</a>
 <br><br><section id="main-concepts">
 <span id="dtlmod-main-concepts"></span><h2>Main Concepts<a class="headerlink" href="#main-concepts" title="Link to this heading"></a></h2>
 <section id="dtl">
@@ -273,7 +272,8 @@ involve parallel MPI codes as data producers. These codes manipulate <strong>mul
 multiple ranks. DTLMod adopts this data structure as the basis of its <a class="reference internal" href="#concept-variable"><strong>Variable</strong></a> abstraction.</p>
 <p>The figure below illustrates how to define a 3-dimensional array, distributed to eight MPI ranks organized in
 a <span class="math notranslate nohighlight">\(2 \times 2 \times 2\)</span> grid, as a <strong>self-descriptive tuple</strong>.</p>
-<a class="reference internal image-reference" href="_images/3D-variable.png"><img alt="_images/3D-variable.png" class="align-center" src="_images/3D-variable.png" style="width: 60%;" /></a>
+<a class="reference internal image-reference" href="_images/3D-variable.png"><img alt="_images/3D-variable.png" class="align-center" src="_images/3D-variable.png" style="width: 60%;" />
+</a>
 <br><br><p>This tuple stores the <strong>name</strong> of the variable (that is unique to a given <a class="reference internal" href="#concept-stream"><strong>Stream</strong></a>), the <strong>global dimensions</strong>
 of the multidimensional array (<span class="math notranslate nohighlight">\(G_x\)</span>, <span class="math notranslate nohighlight">\(G_y\)</span>, and <span class="math notranslate nohighlight">\(G_z\)</span>) and, for each rank, the <strong>local part</strong>
 (<span class="math notranslate nohighlight">\(L_x\)</span>, <span class="math notranslate nohighlight">\(L_y\)</span>, and <span class="math notranslate nohighlight">\(L_z\)</span>) owned by that rank after decomposition and distribution, and a
@@ -292,7 +292,8 @@ subset of the multidimensional array this <a class="reference internal" href="#c
 interest or adapt the decomposition and distribution of the variable to subsequent data processing). The figure
 below illustrates such a selection, made on the subscriber side. Four actors subscribe to the 3D variable defined the
 previous section and select blocks of 2D slices, along the Z-dimension.</p>
-<a class="reference internal image-reference" href="_images/Var-selection.png"><img alt="_images/Var-selection.png" class="align-center" src="_images/Var-selection.png" style="width: 60%;" /></a>
+<a class="reference internal image-reference" href="_images/Var-selection.png"><img alt="_images/Var-selection.png" class="align-center" src="_images/Var-selection.png" style="width: 60%;" />
+</a>
 <br><br><p>During its execution, a simulated actor can perform several transactions to model the periodic production of data, its
 transport, and analysis to monitor the progress of an iterative computation. For any <a class="reference internal" href="#concept-variable"><strong>Variable</strong></a>, DTLMod keeps
 as metadata which actor(s) published it and in which transaction(s). This allows subscriber(s) to select specific
@@ -322,7 +323,7 @@ transaction(s) when retrieving data from the <a class="reference internal" href=
 </dl>
 </dd></dl>
 
-</div><div aria-labelledby="tab-0-UHl0aG9u" class="sphinx-tabs-panel group-tab" hidden="true" id="panel-0-UHl0aG9u" name="UHl0aG9u" role="tabpanel" tabindex="0"><div class="highlight-Python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span> <span class="nn">dtlmod</span>
+</div><div aria-labelledby="tab-0-UHl0aG9u" class="sphinx-tabs-panel group-tab" hidden="true" id="panel-0-UHl0aG9u" name="UHl0aG9u" role="tabpanel" tabindex="0"><div class="highlight-Python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">dtlmod</span>
 </pre></div>
 </div>
 </div></div>
